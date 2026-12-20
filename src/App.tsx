@@ -11,8 +11,17 @@ import { IOSInstallGuide } from './components/IOSInstallGuide';
 import { NotificationToastContainer } from './components/NotificationToastContainer';
 import { TaskItem, Category, TaskStatus } from './types/todo';
 import { soundEffects } from './services/soundEffects';
+import { supabase } from './lib/supabase';
+import { Auth } from './components/Auth';
 
 export default function App() {
+  const [session, setSession] = useState<any>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setAuthLoading(false); });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
+    return () => listener.subscription.unsubscribe();
+  }, []);
   const {
     tasks,
     categories,
@@ -99,6 +108,8 @@ export default function App() {
   };
 
   const selectedCategoryObj = categories.find((c) => c.id === selectedCategoryId);
+  if (authLoading) return <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">Loading Task Pulse…</div>;
+  if (!session) return <Auth />;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">

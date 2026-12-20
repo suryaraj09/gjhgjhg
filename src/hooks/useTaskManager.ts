@@ -12,6 +12,7 @@ import {
 } from '../types/todo';
 import { notificationService } from '../services/notificationService';
 import { soundEffects } from '../services/soundEffects';
+import { supabase } from '../lib/supabase';
 
 const TASKS_STORAGE_KEY = 'taskpulse_tasks_v2';
 const CATEGORIES_STORAGE_KEY = 'taskpulse_categories_v2';
@@ -91,7 +92,8 @@ const generateInitialTasks = (): TaskItem[] => {
   ];
 };
 
-export function useTaskManager() {
+export function useTaskManager(userId: string | null) {
+  const [backendReady, setBackendReady] = useState(false);
   // 1. Categories State
   const [categories, setCategories] = useState<Category[]>(() => {
     try {
@@ -160,6 +162,98 @@ export function useTaskManager() {
       console.error('Failed to save view mode to localStorage', err);
     }
   }, [viewMode]);
+
+  // Load this account's data from Supabase. Existing local data is migrated on first sign-in.
+  useEffect(() => {
+    let cancelled = false;
+    setBackendReady(false);
+    if (!userId) return;
+    (async () => {
+      const [cats, taskRows] = await Promise.all([
+        supabase.from('categories').select('*').eq('user_id', userId),
+        supabase.from('tasks').select('*').eq('user_id', userId),
+      ]);
+      if (cats.error || taskRows.error) {
+        console.error('Could not load Task Pulse data', cats.error || taskRows.error);
+        if (!cancelled) setBackendReady(true);
+        return;
+      }
+      let loadedCategories = cats.data ?? [];
+      let loadedTasks = taskRows.data ?? [];
+      if (loadedCategories.length === 0) {
+        const localCategories = categories.map((c) => ({
+          id: c.id, user_id: userId, name: c.name, color: c.color,
+          bg_class: c.bgClass, text_class: c.textClass, border_class: c.borderClass,
+        }));
+        const inserted = await supabase.from('categories').upsert(localCategories).select('*');
+        if (inserted.error) console.error('Category migration failed', inserted.error);
+        else loadedCategories = inserted.data ?? [];
+      }
+      if (loadedTasks.length === 0) {
+        const localTasks = tasks.map((t) => ({
+          id: t.id, user_id: userId, title: t.title, description: t.description ?? null,
+          category_id: t.categoryId, priority: t.priority, status: t.status,
+          due_date: t.dueDate ?? null, reminder_time: t.reminderTime ?? null,
+          reminder_offset_minutes: t.reminderOffsetMinutes ?? null,
+          reminder_triggered: t.reminderTriggered ?? false, created_at: t.createdAt,
+          completed_at: t.completedAt ?? null,
+        }));
+        const inserted = localTasks.length ? await supabase.from('tasks').upsert(localTasks).select('*') : { data: [], error: null };
+        if (inserted.error) console.error('Task migration failed', inserted.error);
+        else loadedTasks = inserted.data ?? [];
+      }
+      if (!cancelled) {
+        if (loadedCategories.length) setCategories(loadedCategories.map((r: any) => ({
+          id:r.id,name:r.name,color:r.color,bgClass:r.bg_class,textClass:r.text_class,borderClass:r.border_class
+        })));
+        setTasks(loadedTasks.map((r: any) => ({
+          id:r.id,title:r.title,description:r.description ?? undefined,categoryId:r.category_id,
+          priority:r.priority,status:r.status,dueDate:r.due_date ?? undefined,
+          reminderTime:r.reminder_time ?? undefined,reminderOffsetMinutes:r.reminder_offset_minutes ?? undefined,
+          reminderTriggered:r.reminder_triggered,createdAt:r.created_at,completedAt:r.completed_at ?? undefined
+        })));
+        setBackendReady(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  // Persist state changes to the signed-in user's rows. Task rows are handled before categories
+  // so category deletion/reassignment respects the foreign key.
+  useEffect(() => {
+    if (!userId || !backendReady) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const taskIds = tasks.map(t => t.id);
+        const categoryIds = categories.map(c => c.id);
+        let qTasks = supabase.from('tasks').delete().eq('user_id', userId);
+        if (taskIds.length) qTasks = qTasks.not('id', 'in', '(' + taskIds.join(',') + ')');
+        const deletedTasks = await qTasks;
+        if (deletedTasks.error) { console.error(deletedTasks.error); return; }
+        let qCats = supabase.from('categories').delete().eq('user_id', userId);
+        if (categoryIds.length) qCats = qCats.not('id', 'in', '(' + categoryIds.join(',') + ')');
+        const deletedCats = await qCats;
+        if (deletedCats.error) { console.error(deletedCats.error); return; }
+        if (categoryIds.length) {
+          const savedCats = await supabase.from('categories').upsert(categories.map(c => ({
+            id:c.id,user_id:userId,name:c.name,color:c.color,bg_class:c.bgClass,
+            text_class:c.textClass,border_class:c.borderClass
+          })));
+          if (savedCats.error) { console.error(savedCats.error); return; }
+        }
+        if (taskIds.length) {
+          const savedTasks = await supabase.from('tasks').upsert(tasks.map(t => ({
+            id:t.id,user_id:userId,title:t.title,description:t.description ?? null,
+            category_id:t.categoryId,priority:t.priority,status:t.status,due_date:t.dueDate ?? null,
+            reminder_time:t.reminderTime ?? null,reminder_offset_minutes:t.reminderOffsetMinutes ?? null,
+            reminder_triggered:t.reminderTriggered ?? false,created_at:t.createdAt,completed_at:t.completedAt ?? null
+          })));
+          if (savedTasks.error) console.error(savedTasks.error);
+        }
+      })();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [userId, backendReady, tasks, categories]);
 
   // 4. Background Reminder Checker
   // Runs every 5 seconds to accurately catch reminder triggers
@@ -475,6 +569,7 @@ export function useTaskManager() {
   return {
     tasks,
     categories,
+    ready: backendReady,
     filteredTasks,
     stats,
     // Filters & view

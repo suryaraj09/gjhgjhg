@@ -53,7 +53,8 @@ export default function App() {
     exportDataJSON,
     importDataJSON,
     resetToDefaults,
-  } = useTaskManager();
+    ready,
+  } = useTaskManager(session?.user?.id ?? null);
 
   // Modals state
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
@@ -108,7 +109,7 @@ export default function App() {
   };
 
   const selectedCategoryObj = categories.find((c) => c.id === selectedCategoryId);
-  if (authLoading) return <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">Loading Task Pulse…</div>;
+  if (authLoading || (session && !ready)) return <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">Loading Task Pulse…</div>;
   if (!session) return <Auth />;
 
   return (
